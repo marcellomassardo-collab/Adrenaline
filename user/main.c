@@ -891,8 +891,8 @@ int module_start(SceSize args, void *argp) {
         &sceKernelCreateThreadRef, "ScePspemu", 0xCAE9ACE6, 0xC5C11EE7, sceKernelCreateThreadPatched
     );
     // SceVideodecUser: the PSP's movies
-    hooks[n_hooks++] = taiHookFunctionImport(&sceAvcdecDecodeRef, "ScePspemu", 0x163C3727, 0xD6190A06, sceAvcdecDecodePatched);
-    hooks[n_hooks++] = taiHookFunctionImport(&sceAvcdecDecodeAuInternalRef, "ScePspemu", 0x163C3727, 0x2385A82B, sceAvcdecDecodeAuInternalPatched);
+    // PROVA hooks[n_hooks++] = taiHookFunctionImport(&sceAvcdecDecodeRef, "ScePspemu", 0x163C3727, 0xD6190A06, sceAvcdecDecodePatched);
+    // PROVA hooks[n_hooks++] = taiHookFunctionImport(&sceAvcdecDecodeAuInternalRef, "ScePspemu", 0x163C3727, 0x2385A82B, sceAvcdecDecodeAuInternalPatched);
     hooks[n_hooks++] =
         taiHookFunctionImport(&sceIoOpenRef, "ScePspemu", 0xCAE9ACE6, 0x6C60AC61, sceIoOpenPatched);
     hooks[n_hooks++] = taiHookFunctionImport(
@@ -1698,8 +1698,8 @@ int module_stop(SceSize args, void *argp) {
     taiHookRelease(hooks[--n_hooks], sceAudioOutOpenPortRef);
     taiHookRelease(hooks[--n_hooks], sceIoGetstatRef);
     taiHookRelease(hooks[--n_hooks], sceIoOpenRef);
-    taiHookRelease(hooks[--n_hooks], sceAvcdecDecodeAuInternalRef);
-    taiHookRelease(hooks[--n_hooks], sceAvcdecDecodeRef);
+    // PROVA taiHookRelease(hooks[--n_hooks], sceAvcdecDecodeAuInternalRef);
+    // PROVA taiHookRelease(hooks[--n_hooks], sceAvcdecDecodeRef);
     taiHookRelease(hooks[--n_hooks], sceKernelCreateThreadRef);
     taiHookRelease(hooks[--n_hooks], sceShellUtilRegisterSettingsHandlerRef);
     taiHookRelease(hooks[--n_hooks], sceCompatWaitSpecialRequestRef);
