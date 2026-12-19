@@ -458,7 +458,9 @@ int AdrenalineGeTap(SceSize args, void *argp) {
 	/* no DMA copy of VRAM (dma_vram): SC and Tekken write VRAM with the CPU,
 	   and ScePspemu needs the memory */
 	while (1) {
-		ring_addr = *(volatile uint32_t *)ScePspemuConvertAddress(GETAP_POINTER, KERMIT_INPUT_MODE, 4);
+		/* without cache maintenance (see pspRead): this runs all the time, also with no
+		   ge_tap.prx, and dropping the line under a game that has written there crashes it */
+		ring_addr = *(volatile uint32_t *)ScePspemuConvertAddress(GETAP_POINTER, KERMIT_INPUT_MODE, 0);
 		if (!tapValid(ring_addr)) {
 			if (attached)
 				sceClibPrintf("[gt] detached: pointer %08x\n", ring_addr);
