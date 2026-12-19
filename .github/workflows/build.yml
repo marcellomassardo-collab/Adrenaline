@@ -126,7 +126,7 @@ jobs:
           mv build/bubble/Adrenaline.vpk build/bubble/Adrenaline-nightly.vpk
 
       - name: Upload VPK
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
         uses: actions/upload-artifact@v7
         with:
           name: epi-vpk
@@ -139,7 +139,7 @@ jobs:
           zip -r build/updater-nightly.zip build/updater
 
       - name: Upload UPDATER
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
         uses: actions/upload-artifact@v7
         with:
           name: epi-updater
