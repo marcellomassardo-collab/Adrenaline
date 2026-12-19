@@ -553,7 +553,7 @@ static int InitAdrenaline() {
 
     // Create and start AdrenalineGeTap thread
     // the lowest user priority: ScePspemu's own threads run the game first
-    SceUID tap_thid = sceKernelCreateThread("AdrenalineGeTap", AdrenalineGeTap, 0xBF, 0x4000, 0, 0, NULL);
+    SceUID tap_thid = -1; // PROVA
     if (tap_thid >= 0) {
         sceKernelStartThread(tap_thid, 0, NULL);
     }
