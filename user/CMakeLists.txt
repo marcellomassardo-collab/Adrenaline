@@ -54,7 +54,7 @@ ExternalProject_Add(vitashadercollection
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     BUILD_IN_SOURCE 1
     CONFIGURE_COMMAND ""
-    BUILD_COMMAND make -C libvita2d
+    BUILD_COMMAND ""
     INSTALL_COMMAND ""
 )
 
