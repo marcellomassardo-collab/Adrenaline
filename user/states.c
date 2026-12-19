@@ -101,7 +101,7 @@ static int saveFrameBuffer(SceUID fd) {
             int x;
             for (x = 0; x < SCREEN_WIDTH; x += 4) {
                 uint16_t color =
-                    ((uint16_t *)CONVERT_ADDRESS(NATIVE_FRAMEBUFFER))[x + SCREEN_WIDTH * y];
+                    ((uint16_t *)CONVERT_ADDRESS(*(uint32_t *)CONVERT_ADDRESS(NATIVE_FRONT) == 1 ? NATIVE_FRAMEBUFFER2 : NATIVE_FRAMEBUFFER))[x + SCREEN_WIDTH * y];
                 buf[i++] = convert565To8888(color);
             }
         }

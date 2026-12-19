@@ -23,6 +23,7 @@
 #include <psp2/io/stat.h>
 #include <psp2/kernel/dmac.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/clib.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/power.h>
 #include <psp2/system_param.h>
@@ -35,6 +36,7 @@
 
 #include "../adrenaline_version.h"
 #include "main.h"
+#include "gerender.h"
 #include "math_utils.h"
 #include "menu.h"
 #include "states.h"
@@ -585,6 +587,194 @@ static void ctrlMenu(void) {
 
 void *pops_data = NULL;
 
+/* GePatch's settings, in Adrenaline's page where its PSP side reads them.
+   Written through ScePspemu's plain view (no cache maintenance), in a cache
+   line only this side writes. */
+extern volatile uint32_t last_video_decode; /* main.c */
+
+static void publishNativeSettings(void) {
+	/* "Native Video": on while ScePspemu decodes a movie (within half a
+	   second: movies run at 10-30 frames per second) */
+	uint32_t decoded = last_video_decode;
+	/* bit 0: ScePspemu decoded a movie frame lately (it comes late and with
+	   gaps: GePatch also knows a movie by its draws) */
+	uint32_t video = decoded && sceKernelGetProcessTimeLow() - decoded < 500000 ? 1 : 0;
+	video |= NATIVE_VIDEO_TWO_BUFFERS; /* (we show the buffer NATIVE_FRONT names) */
+	/* the line holding both words, written back so the PSP side sees them;
+	   every frame: the PSP side clears the page when it boots, and this
+	   side's cached copy would still show the old words */
+	volatile uint32_t *line = (volatile uint32_t *)ScePspemuConvertAddress(NATIVE_MODE, KERMIT_OUTPUT_MODE, 64);
+	/* not 0: an Adrenaline with this side (GePatch: 960x544) */
+	line[0] = 2;
+	line[1] = video;
+	ScePspemuWritebackCache((void *)line, 64);
+}
+
+/* GePatch's frame at the size and in the format it says (565 960x544 from
+   versions that say nothing): textures over NATIVE_FRAMEBUFFER, one per kind. */
+static uint32_t native_smooth; /* GePatch: scale this frame smoothly */
+/* vita2d's own projection, what its texture shaders expect (the f.lux one is
+   laid out the other way: the frame came out a line) */
+extern float _vita2d_ortho_matrix[4 * 4];
+
+/* GePatch's frame over the whole screen through `shader` (the filter chosen
+   in the settings). vita2d gives a filter the texture's size as the video's
+   and twice it as the output's -- true for 480x272 only: at 720x408 the
+   filters scaled by 2 into a 960x544 screen. Here the sizes are the frame's
+   and the screen's. */
+static void drawGeFrame(const vita2d_texture *tex, uint32_t w, uint32_t h, const vita2d_shader *shader, const float *wvp) {
+	const float video[2] = { (float)w, (float)h }, output[2] = { 960.0f, 544.0f };
+	vita2d_texture_vertex *v = (vita2d_texture_vertex *)vita2d_pool_memalign(4 * sizeof(vita2d_texture_vertex), sizeof(vita2d_texture_vertex));
+	uint16_t *indices = (uint16_t *)vita2d_pool_memalign(4 * sizeof(uint16_t), sizeof(uint16_t));
+	void *buffer;
+	int i;
+	if (!v || !indices)
+		return;
+	sceGxmSetVertexProgram(_vita2d_context, shader->vertexProgram);
+	sceGxmSetFragmentProgram(_vita2d_context, shader->fragmentProgram);
+	sceGxmReserveVertexDefaultUniformBuffer(_vita2d_context, &buffer);
+	sceGxmSetUniformDataF(buffer, shader->wvpParam, 0, 16, wvp);
+	if (shader->vertexInput.texture_size) sceGxmSetUniformDataF(buffer, shader->vertexInput.texture_size, 0, 2, video);
+	if (shader->vertexInput.video_size) sceGxmSetUniformDataF(buffer, shader->vertexInput.video_size, 0, 2, video);
+	if (shader->vertexInput.output_size) sceGxmSetUniformDataF(buffer, shader->vertexInput.output_size, 0, 2, output);
+	if (shader->fragmentInput.texture_size || shader->fragmentInput.video_size || shader->fragmentInput.output_size) {
+		sceGxmReserveFragmentDefaultUniformBuffer(_vita2d_context, &buffer);
+		if (shader->fragmentInput.texture_size) sceGxmSetUniformDataF(buffer, shader->fragmentInput.texture_size, 0, 2, video);
+		if (shader->fragmentInput.video_size) sceGxmSetUniformDataF(buffer, shader->fragmentInput.video_size, 0, 2, video);
+		if (shader->fragmentInput.output_size) sceGxmSetUniformDataF(buffer, shader->fragmentInput.output_size, 0, 2, output);
+	}
+	for (i = 0; i < 4; i++) {
+		v[i].x = (i & 1) ? 960.0f : 0.0f;
+		v[i].y = (i & 2) ? 544.0f : 0.0f;
+		v[i].z = 0.5f;
+		v[i].w = 1.0f;
+		v[i].u = (i & 1) ? 1.0f : 0.0f;
+		v[i].v = (i & 2) ? 1.0f : 0.0f;
+		indices[i] = (uint16_t)i;
+	}
+	sceGxmSetFragmentTexture(_vita2d_context, 0, &tex->gxm_tex);
+	sceGxmSetVertexStream(_vita2d_context, 0, v);
+	sceGxmDraw(_vita2d_context, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, indices, 4);
+}
+
+/* GePatch's display buffer done last: its GE names it in NATIVE_FRONT (a
+   version that does not keeps it 0) -- the other may be being written */
+static uint32_t nativeFront(void) {
+	volatile uint32_t *front = (volatile uint32_t *)ScePspemuConvertAddress(NATIVE_FRONT, KERMIT_INPUT_MODE, 64);
+	return front[0] == 1 ? NATIVE_FRAMEBUFFER2 : NATIVE_FRAMEBUFFER;
+}
+
+static vita2d_texture *nativeFrame(vita2d_texture *fallback, uint32_t *w, uint32_t *h) {
+	static vita2d_texture *textures[16];
+	static uint32_t keys[16], count;
+	static const SceGxmTextureFormat formats[4] = {
+		SCE_GXM_TEXTURE_FORMAT_U5U6U5_BGR, SCE_GXM_TEXTURE_FORMAT_X1U5U5U5_1BGR,
+		SCE_GXM_TEXTURE_FORMAT_X4U4U4U4_1BGR, SCE_GXM_TEXTURE_FORMAT_X8U8U8U8_1BGR,
+	};
+	/* the PSP side writes this line (and only it): dropping our copy of it
+	   each frame keeps size and format current */
+	volatile uint32_t *line = (volatile uint32_t *)ScePspemuConvertAddress(DRAW_NATIVE, KERMIT_INPUT_MODE, 64);
+	uint32_t size = line[(NATIVE_FRAME_SIZE - DRAW_NATIVE) / 4];
+	uint32_t format = line[(NATIVE_FRAME_FORMAT - DRAW_NATIVE) / 4];
+	native_smooth = (format & NATIVE_FRAME_SMOOTH) != 0;
+	format &= ~NATIVE_FRAME_SMOOTH;
+	*w = size & 0xFFFF;
+	*h = size >> 16;
+	if (!*w || *w > SCREEN_WIDTH || !*h || *h > SCREEN_HEIGHT || (*w & 7) || format > 3) {
+		*w = SCREEN_WIDTH;
+		*h = SCREEN_HEIGHT;
+		return fallback;
+	}
+	const uint32_t buffer = nativeFront();
+	uint32_t key = size ^ (format << 28) ^ (buffer == NATIVE_FRAMEBUFFER2 ? 0x08000000 : 0);
+	for (uint32_t i = 0; i < count; i++)
+		if (keys[i] == key)
+			return textures[i];
+	/* The whole display buffer for the GPU, once: vita2d maps exactly a
+	   texture's size, and the 1 MiB it mapped for the 565 texture cannot be
+	   mapped again larger (8888 720x408 is 1.17 MiB): the GPU faulted. */
+	static int mapped;
+	void *data = (void *)CONVERT_ADDRESS(NATIVE_FRAMEBUFFER);
+	if (!mapped) {
+		sceGxmUnmapMemory(data);
+		mapped = sceGxmMapMemory(data, 0x200000, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE) >= 0 ? 1 : -1;
+		if (mapped < 0) /* put the 565 mapping back */
+			sceGxmMapMemory(data, SCREEN_WIDTH * SCREEN_HEIGHT * 2, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
+	}
+	static vita2d_texture own[16];
+	if (mapped < 0 || count == 16) {
+		*w = SCREEN_WIDTH;
+		*h = SCREEN_HEIGHT;
+		return fallback;
+	}
+	vita2d_texture *t = &own[count];
+	memset(t, 0, sizeof(*t));
+	t->data_UID = -1;
+	if (sceGxmTextureInitLinear(&t->gxm_tex, (void *)CONVERT_ADDRESS(buffer), formats[format], *w, *h, 0) < 0) {
+		*w = SCREEN_WIDTH;
+		*h = SCREEN_HEIGHT;
+		return fallback;
+	}
+	keys[count] = key;
+	textures[count++] = t;
+	return t;
+}
+
+/* R + SELECT: GePatch's frame as shown, to ux0:data/AdrenalineGE/shotNN.bmp
+   (24-bit, at its own size). The Vita's own screenshot cannot see it. */
+static void nativeSnapshot(void) {
+	static uint32_t shots;
+	static uint8_t line[SCREEN_WIDTH * 3];
+	volatile uint32_t *words = (volatile uint32_t *)ScePspemuConvertAddress(DRAW_NATIVE, KERMIT_INPUT_MODE, 64);
+	uint32_t size = words[(NATIVE_FRAME_SIZE - DRAW_NATIVE) / 4];
+	uint32_t format = words[(NATIVE_FRAME_FORMAT - DRAW_NATIVE) / 4] & ~NATIVE_FRAME_SMOOTH;
+	uint32_t w = size & 0xFFFF, h = size >> 16;
+	if (!w || w > SCREEN_WIDTH || !h || h > SCREEN_HEIGHT || format > 3) {
+		w = SCREEN_WIDTH; h = SCREEN_HEIGHT; format = 0; /* versions that say nothing */
+	}
+	if (shots >= 100)
+		return;
+	char path[64];
+	sceIoMkdir("ux0:data/AdrenalineGE", 0777);
+	/* named by the time: a new run of Adrenaline does not write over the last */
+	snprintf(path, sizeof(path), "ux0:data/AdrenalineGE/shot_%08x.bmp", (unsigned)sceKernelGetProcessTimeLow());
+	shots++;
+	SceUID fd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+	if (fd < 0)
+		return;
+	uint32_t pitch = w * 3, file_size = 54 + pitch * h;
+	uint8_t hdr[54];
+	memset(hdr, 0, sizeof(hdr));
+	hdr[0] = 'B'; hdr[1] = 'M';
+	memcpy(hdr + 2, &file_size, 4);
+	hdr[10] = 54; hdr[14] = 40;
+	memcpy(hdr + 18, &w, 4);
+	memcpy(hdr + 22, &h, 4);
+	hdr[26] = 1; hdr[28] = 24;
+	sceIoWrite(fd, hdr, sizeof(hdr));
+	const uint8_t *frame = (const uint8_t *)CONVERT_ADDRESS(nativeFront());
+	uint32_t bpp = format == 3 ? 4 : 2; /* rows are w pixels apart */
+	for (uint32_t y = h; y-- > 0;) { /* bottom-up */
+		const uint8_t *src = frame + y * w * bpp;
+		for (uint32_t x = 0; x < w; x++) {
+			uint32_t r, g, b;
+			if (format == 3) {
+				uint32_t c = ((const uint32_t *)src)[x];
+				r = c & 0xFF; g = (c >> 8) & 0xFF; b = (c >> 16) & 0xFF;
+			} else {
+				uint32_t c = ((const uint16_t *)src)[x];
+				if (format == 0) { r = (c & 31) << 3; g = ((c >> 5) & 63) << 2; b = ((c >> 11) & 31) << 3; }
+				else if (format == 1) { r = (c & 31) << 3; g = ((c >> 5) & 31) << 3; b = ((c >> 10) & 31) << 3; }
+				else { r = (c & 15) << 4; g = ((c >> 4) & 15) << 4; b = ((c >> 8) & 15) << 4; }
+			}
+			line[x * 3] = b; line[x * 3 + 1] = g; line[x * 3 + 2] = r;
+		}
+		sceIoWrite(fd, line, pitch);
+	}
+	sceIoClose(fd);
+	sceClibPrintf("[adr] snapshot %s %ux%u format %u\n", path, (unsigned)w, (unsigned)h, (unsigned)format);
+}
+
 int AdrenalineDraw(SceSize args, void *argp) {
     sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &language);
     sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, &enter_button);
@@ -715,7 +905,7 @@ int AdrenalineDraw(SceSize args, void *argp) {
         SceAdrenaline *adrenaline = (SceAdrenaline *)CONVERT_ADDRESS(ADRENALINE_ADDRESS);
 
         int request_direct_sharp_scale =
-            !is_vita_tv && !adrenaline->pops_mode && !draw_native && config.graphics_filtering == 5
+            !is_vita_tv && !adrenaline->pops_mode && !draw_native && !grHasFrame() && config.graphics_filtering == 5
             && config.no_smooth_graphics != 0 && config.flux_mode == FLUX_MODE_OFF
             && config.psp_screen_scale_x == 2.0f && config.psp_screen_scale_y == 2.0f;
 
@@ -780,6 +970,15 @@ int AdrenalineDraw(SceSize args, void *argp) {
             }
         }
 
+        // R + SELECT: a snapshot of GePatch's frame (pressed, not held)
+        {
+            static int snap_held;
+            int snap = !adrenaline->pops_mode && current_pad[PAD_RTRIGGER] && current_pad[PAD_SELECT];
+            if (snap && !snap_held && *(uint32_t *)CONVERT_ADDRESS(DRAW_NATIVE))
+                nativeSnapshot();
+            snap_held = snap;
+        }
+
         // Fast forward in pops
         if (adrenaline->pops_mode) {
             // FSM for button combination
@@ -804,9 +1003,11 @@ int AdrenalineDraw(SceSize args, void *argp) {
         }
 
         // Do not draw if dialog is running
+        publishNativeSettings();
+        int ge_frame = !adrenaline->pops_mode && !draw_native && grHasFrame();
         if (sceCommonDialogIsRunning()
             || ((config.graphics_filtering == FILTER_ORIGINAL || g_direct_sharp_scale_active)
-                && menu_open == 0 && draw_native == 0)) {
+                && menu_open == 0 && draw_native == 0 && !ge_frame)) {
             sceDisplayWaitVblankStart();
 
             continue;
@@ -815,6 +1016,10 @@ int AdrenalineDraw(SceSize args, void *argp) {
         if (request_direct_sharp_scale && !g_direct_sharp_scale_active) {
             sceGxmDisplayQueueFinish();
         }
+
+        // The GE renderer's frames, into its render targets
+        if (ge_frame)
+            grRender();
 
         // Draw display
         vita2d_start_drawing();
@@ -874,7 +1079,9 @@ int AdrenalineDraw(SceSize args, void *argp) {
             );
         }
 
-        if ((!adrenaline->pops_mode && !draw_native) || adrenaline->draw_psp_screen_in_pops) {
+        if (ge_frame && grPresent()) {
+            // the GE renderer drew the PSP frame at the Vita's resolution
+        } else if ((!adrenaline->pops_mode && !draw_native) || adrenaline->draw_psp_screen_in_pops) {
             // Copy PSP framebuffer
             sceDmacMemcpy(psp_data, (void *)SCE_PSPEMU_FRAMEBUFFER, SCE_PSPEMU_FRAMEBUFFER_SIZE);
 
@@ -884,9 +1091,16 @@ int AdrenalineDraw(SceSize args, void *argp) {
                 240.0, 136.0
             );
         } else if (draw_native) {
-            vita2d_draw_texture_scale_rotate_hotspot(
-                native_tex, 480.0f, 272.0f, 1.0f, 1.0f, 0.0, 480.0, 272.0
-            );
+            uint32_t w, h;
+            vita2d_texture *tex = nativeFrame(native_tex, &w, &h);
+            /* the filter and smoothing chosen in the settings, at any size;
+               a movie with "On (smooth)" plainly smoothed */
+            const vita2d_shader *frame_shader = native_smooth ? opaque_shader : shader;
+            if (native_smooth || config.no_smooth_graphics == 0)
+                vita2d_texture_set_filters(tex, SCE_GXM_TEXTURE_FILTER_LINEAR, SCE_GXM_TEXTURE_FILTER_LINEAR);
+            else
+                vita2d_texture_set_filters(tex, SCE_GXM_TEXTURE_FILTER_POINT, SCE_GXM_TEXTURE_FILTER_POINT);
+            drawGeFrame(tex, w, h, frame_shader, _vita2d_ortho_matrix);
         } else {
             // Draw pops screen
             vita2d_draw_texture_scale_rotate_hotspot(

@@ -115,6 +115,9 @@ typedef struct {
     float ps1_screen_scale_y;
     uint8_t cfw_type;
     uint8_t ef_location;
+    uint8_t ge_resolution; /* (unused: GePatch's "Rendering Resolution", gone) */
+    uint8_t ge_no_frame_skip; /* (unused: GePatch's "Frame Skipping", gone) */
+    uint8_t ge_settings; /* (unused) */
 } AdrenalineConfig;
 
 extern AdrenalineConfig config;
@@ -182,5 +185,8 @@ void AvcdecPatchTerm(void);
  */
 int  M4vdecServe(const SceKermitRequest *request, uint64_t *response);
 void M4vdecTerm(void);
+
+int AdrenalineGeTap(SceSize args, void *argp);
+int AdrenalineFrameTaker(SceSize args, void *argp);
 
 #endif

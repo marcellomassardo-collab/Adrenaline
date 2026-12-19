@@ -80,6 +80,21 @@ tai_hook_ref_t sceCompatWriteSharedCtrlRef;
 tai_hook_ref_t sceCompatWaitSpecialRequestRef;
 tai_hook_ref_t sceShellUtilRegisterSettingsHandlerRef;
 tai_hook_ref_t sceKernelCreateThreadRef;
+
+/* ScePspemu decodes the PSP's movies with the Vita's AVC decoder: when it
+   last did is what "Native Video" goes by (menu.c tells GePatch). */
+static tai_hook_ref_t sceAvcdecDecodeRef, sceAvcdecDecodeAuInternalRef;
+volatile uint32_t last_video_decode;
+
+static int sceAvcdecDecodePatched(int a1, int a2, int a3, int a4) {
+    last_video_decode = sceKernelGetProcessTimeLow() | 1;
+    return TAI_CONTINUE(int, sceAvcdecDecodeRef, a1, a2, a3, a4);
+}
+
+static int sceAvcdecDecodeAuInternalPatched(int a1, int a2, int a3, int a4) {
+    last_video_decode = sceKernelGetProcessTimeLow() | 1;
+    return TAI_CONTINUE(int, sceAvcdecDecodeAuInternalRef, a1, a2, a3, a4);
+}
 tai_hook_ref_t sceIoOpenRef;
 tai_hook_ref_t sceIoGetstatRef;
 tai_hook_ref_t sceAudioOutOpenPortRef;
@@ -536,6 +551,13 @@ static int InitAdrenaline() {
         sceKernelStartThread(compat_thid, 0, NULL);
     }
 
+    // Create and start AdrenalineGeTap thread
+    // the lowest user priority: ScePspemu's own threads run the game first
+    SceUID tap_thid = sceKernelCreateThread("AdrenalineGeTap", AdrenalineGeTap, 0xBF, 0x4000, 0, 0, NULL);
+    if (tap_thid >= 0) {
+        sceKernelStartThread(tap_thid, 0, NULL);
+    }
+
     // Create and start AdrenalineDraw thread
     SceUID draw_thid =
         sceKernelCreateThread("AdrenalineDraw", AdrenalineDraw, 0xA0, 0x10000, 0, 0, NULL);
@@ -868,6 +890,9 @@ int module_start(SceSize args, void *argp) {
     hooks[n_hooks++] = taiHookFunctionImport(
         &sceKernelCreateThreadRef, "ScePspemu", 0xCAE9ACE6, 0xC5C11EE7, sceKernelCreateThreadPatched
     );
+    // SceVideodecUser: the PSP's movies
+    hooks[n_hooks++] = taiHookFunctionImport(&sceAvcdecDecodeRef, "ScePspemu", 0x163C3727, 0xD6190A06, sceAvcdecDecodePatched);
+    hooks[n_hooks++] = taiHookFunctionImport(&sceAvcdecDecodeAuInternalRef, "ScePspemu", 0x163C3727, 0x2385A82B, sceAvcdecDecodeAuInternalPatched);
     hooks[n_hooks++] =
         taiHookFunctionImport(&sceIoOpenRef, "ScePspemu", 0xCAE9ACE6, 0x6C60AC61, sceIoOpenPatched);
     hooks[n_hooks++] = taiHookFunctionImport(
@@ -1673,6 +1698,8 @@ int module_stop(SceSize args, void *argp) {
     taiHookRelease(hooks[--n_hooks], sceAudioOutOpenPortRef);
     taiHookRelease(hooks[--n_hooks], sceIoGetstatRef);
     taiHookRelease(hooks[--n_hooks], sceIoOpenRef);
+    taiHookRelease(hooks[--n_hooks], sceAvcdecDecodeAuInternalRef);
+    taiHookRelease(hooks[--n_hooks], sceAvcdecDecodeRef);
     taiHookRelease(hooks[--n_hooks], sceKernelCreateThreadRef);
     taiHookRelease(hooks[--n_hooks], sceShellUtilRegisterSettingsHandlerRef);
     taiHookRelease(hooks[--n_hooks], sceCompatWaitSpecialRequestRef);

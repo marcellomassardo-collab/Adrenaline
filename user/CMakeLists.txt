@@ -54,7 +54,7 @@ ExternalProject_Add(vitashadercollection
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     BUILD_IN_SOURCE 1
     CONFIGURE_COMMAND ""
-    BUILD_COMMAND ""
+    BUILD_COMMAND make -C libvita2d
     INSTALL_COMMAND ""
 )
 
@@ -103,6 +103,8 @@ add_executable(adrenaline_user
   flashfs.c
   msfs.c
   menu.c
+  getap.c
+  gerender.c
   states.c
   usb.c
   utils.c
