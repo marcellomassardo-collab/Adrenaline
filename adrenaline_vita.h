@@ -33,6 +33,25 @@
 
 #define DRAW_NATIVE 0xABCDEF00
 #define NATIVE_FRAMEBUFFER 0x0A400000
+/* GePatch's second display buffer and the word naming the one done (0 or 1,
+   written by the PSP's GE right after each copy), with NATIVE_VIDEO_TWO_BUFFERS */
+#define NATIVE_FRAMEBUFFER2 0x0A500000
+#define NATIVE_FRONT 0x0A5FF000
+#define NATIVE_VIDEO_TWO_BUFFERS 0x20
+/* GePatch: the frame in NATIVE_FRAMEBUFFER (written by the PSP side) */
+#define NATIVE_FRAME_SIZE 0xABCDEF24   /* width | height << 16 */
+#define NATIVE_FRAME_FORMAT 0xABCDEF28 /* 0 565, 1 5551, 2 4444, 3 8888; | NATIVE_FRAME_SMOOTH */
+#define NATIVE_FRAME_SMOOTH 0x10       /* a 480x272 frame (a movie) to scale smoothly */
+#define NATIVE_FRAME_COUNT 0xABCDEF2C  /* frames GePatch has shown (it adds one each) */
+#define NATIVE_PARSE_US 0xABCDEF30     /* (old GePatch: its parse time; no FPS counter now) */
+#define NATIVE_WAIT_US 0xABCDEF34
+#define NATIVE_COMMANDS 0xABCDEF38
+#define NATIVE_PARSES 0xABCDEF3C
+#define NATIVE_FRAME_READY 0xABCDEF30  /* GePatch: frames it left in PSP VRAM for us to copy (NATIVE_VIDEO bit 3) */
+#define NATIVE_FRAME_TAKEN 0xABCDEF80  /* ours: the last of them copied (a cache line of its own) */
+/* GePatch: Adrenaline's settings for it (written by the Vita side, own cache line) */
+#define NATIVE_MODE 0xABCDEF40         /* Rendering Resolution: 0 original, 1 720x408, 2 960x544 */
+#define NATIVE_VIDEO 0xABCDEF44        /* bit 1 Native Video (experimental) on, bit 2 smooth, bit 0 a movie decodes */
 
 #define CONVERT_ADDRESS(addr) (0x68000000 + (addr & 0x0FFFFFFF))
 

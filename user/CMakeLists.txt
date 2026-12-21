@@ -103,6 +103,8 @@ add_executable(adrenaline_user
   flashfs.c
   msfs.c
   menu.c
+  getap.c
+  gerender.c
   states.c
   usb.c
   utils.c
